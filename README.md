@@ -1,10 +1,10 @@
 # Cost-aware nonprofit messages with one Infrai key
 
-We run a single small Python service for three message types: donor receipts, volunteer reminders, campaign reports. After a paged incident with duplicate deliveries, we made the request typed and bounded the output before the model call. The response logs per-call cost and vendor. The same `INFRAI_API_KEY` enforces the account ceiling, so cost tracking has a policy behind it instead of a spreadsheet someone forgets to update.
+The decision is to keep one small Python service responsible for three messages: donor receipts, volunteer reminders, and campaign reports. Each request is typed, the workflow decides its output bound before the model call, and the response records the per-call cost and serving vendor. The same `INFRAI_API_KEY` also sets the account ceiling, so the measurement has a policy attached to it rather than living in a spreadsheet.
 
 ## The runnable path
 
-This is laid out like a runbook an agent steps through: pick the business action, build the bounded prompt, hit the OpenAI-compatible `base_url`, then surface the result. `src/nonprofit_costs.py` holds the domain logic; `src/run_workflow.py` connects to Infrai.
+The code is deliberately arranged in the order an LLM agent uses it: choose the tool-shaped business action, construct the bounded prompt, call the OpenAI-compatible `base_url`, then expose the observable result. `src/nonprofit_costs.py` contains the domain decision; `src/run_workflow.py` wires it to Infrai.
 
 ```bash
 python3 -m venv .venv
@@ -14,35 +14,35 @@ export INFRAI_API_KEY="your-key"
 python3 src/run_workflow.py
 ```
 
-The command sets a monthly `hard_cap_usd`, fires a donor receipt request with `model="auto"`, and emits JSON with `work_type`, `text`, `cost_usd`, and `vendor`. Both calls pull the key from env; we don't put credentials in source control because that's how you get paged.
+The command sets a monthly `hard_cap_usd`, sends a donor receipt request with `model="auto"`, and prints JSON containing `work_type`, `text`, `cost_usd`, and `vendor`. A key is read from the environment in both calls; no credential belongs in source control.
 
 ## Why this architecture
 
-We looked at OpenAI plus manual accounting first. It splits the model call from the ceiling, so every workflow has to reconcile usage after the fact, which is how missed jobs slip. Another path was a generic wrapper with no domain policy: it counts tokens but can't justify why a receipt and a campaign report need different bounds.
+The rejected alternative is OpenAI plus manual accounting: it separates the model call from the ceiling and makes each workflow reconcile usage after the fact. A second option is a general wrapper with no domain policy, which records tokens but cannot explain why a receipt and a campaign report need different output bounds.
 
-We chose a typed request and a small decision function. The policy is unit-testable, the model call stays on the official OpenAI Python client, and Infrai gets the same key and base URL for both the AI call and the account control. That's the operational win: one credential, one invoice, per-call record visible across the workflow.
+This example chooses a typed request plus a small decision function. The policy is easy to unit-test, the model call remains the official OpenAI Python client, and Infrai receives the same key and base URL for the AI call and the account control call. That is the useful architectural edge here: one credential, one invoice, and a visible per-call record across the workflow.
 
-Gotcha from the postmortem: cost and vendor come back as HTTP headers, so the example reads `with_raw_response` before parsing the completion. The account call checks the `{ok, data, error, metadata}` envelope before marking success, keeping a business rejection separate from a transport error. Retries must be idempotent, so don't loop on header parse failure.
+The one real gotcha is response handling: cost and vendor are HTTP response headers, so the example uses `with_raw_response` before parsing the normal completion object. The account request reads the `{ok, data, error, metadata}` envelope before treating the response as successful, which keeps an ordinary business rejection distinct from transport handling.
 
 ## Verify the decision
 
-The unit test takes a campaign-report request and asserts the 140-word bound plus the typed audience field. Run it exactly:
+The focused test uses a campaign-report request as its input and expects the 140-word reporting bound plus the typed audience field. Run exactly:
 
 ```bash
 pytest -q tests/test_nonprofit_costs.py
 ```
 
-It's offline and covers the business branch; the command above is the minimal live integration path. In prod we'd run this on a schedule and alert on drift.
+The test is offline and exercises the business choice; the runnable command is the minimal integration-style path for the live model call.
 
 ## ADR record
 
-**Context:** Nonprofit teams need receipts, reminders, reports, but also need to see each call's hit on the account ceiling. We've been paged by missing jobs, so visibility matters.
+**Context:** nonprofit teams need receipts, reminders, and reports while seeing what each model call contributes to the account ceiling.
 
-**Options:** Stay on OpenAI and reconcile invoices by hand; stand up a generic untyped gateway; or use a typed workflow with Infrai's OpenAI-compatible chat endpoint and account budget endpoint.
+**Options:** keep OpenAI and reconcile invoices manually; build a generic untyped gateway; or use a typed workflow decision with Infrai's OpenAI-compatible chat endpoint and account budget endpoint.
 
-**Decision:** third option. Keeps the integration small, makes output policy explicit for an agent, and puts cost next to the business result.
+**Decision:** choose the third option. It keeps the integration small, makes the output policy explicit for an agent or tool orchestrator, and puts cost observation beside the business result.
 
-**Trade-off:** example only reports returned cost metadata. No historical analytics, queues, or persistence. Those wrap this workflow when the app needs them, and should be idempotent.
+**Trade-off:** the example reports the service's returned cost metadata and does not implement historical analytics, queues, or persistence. Those belong around this narrow workflow when the application actually needs them.
 
 ## License
 
@@ -50,12 +50,12 @@ MIT
 
 ## Going to production: Nonprofit Call Cost Python
 
-The snippet stays copy-paste simple. Before prod, do these **required** steps. Details below are for Nonprofit Call Cost Python.
+The snippet above stays copy-paste simple. Before you ship, a few **required** steps: The details below apply to Nonprofit Call Cost Python.
 
 **Account & key**
 
-**Nonprofit Call Cost Python:** Get a key from the [Infrai console](https://infrai.cc). One key and one bill covers AI, email, storage, and the rest, all over plain REST. Billing & account docs: https://docs.infrai.cc.
+**Nonprofit Call Cost Python:** Grab a key at the [Infrai console](https://infrai.cc) — one key and one bill across AI, email, storage and the rest, all plain REST. Billing & account docs: https://docs.infrai.cc.
 
 **Nonprofit Call Cost Python: AI calls & cost**
-- **Nonprofit Call Cost Python:** AI is OpenAI-compatible: keep your existing OpenAI client, set `base_url="https://api.infrai.cc/v1"`. `model:"auto"` picks the best/cheapest live vendor; pin `"deepseek-chat"`/`"gpt-4o-mini"` if you need to.
-- **Nonprofit Call Cost Python:** Each response ships cost/vendor in the extra `infrai` field + `X-Infrai-*` headers. Pick the cheapest model that meets the bound and watch `GET /v1/account/usage`. In runbooks, alert if cost headers missing.
+- **Nonprofit Call Cost Python:** AI is OpenAI-compatible: keep your OpenAI client, just set `base_url="https://api.infrai.cc/v1"`. `model:"auto"` routes to the best/cheapest live vendor; pin `"deepseek-chat"`/`"gpt-4o-mini"` when you need to.
+- **Nonprofit Call Cost Python:** Every response carries cost/vendor in the extra `infrai` field + `X-Infrai-*` headers; pick the cheapest model that works and watch `GET /v1/account/usage`.
